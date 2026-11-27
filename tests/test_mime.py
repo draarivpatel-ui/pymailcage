@@ -33,6 +33,15 @@ class TestMimeCore(unittest.TestCase):
         report = validate_mime_boundary('abcd', policy=policy)
         self.assertIn(MIME_BOUNDARY_TOO_LONG, codes(report))
 
+    def test_boundary_trailing_double_hyphen_rejected(self):
+        for boundary in ('--', 'abc--', '----abc--'):
+            report = validate_mime_boundary(boundary)
+            self.assertIn(MIME_BOUNDARY_INVALID, codes(report))
+            self.assertFalse(report.safe)
+
+    def test_boundary_leading_hyphens_remain_valid(self):
+        self.assertTrue(validate_mime_boundary('----abc123').safe)
+
     def test_boundary_malformed_bytes(self):
         report = validate_mime_boundary(b'abc\xff')
         self.assertIn(INVALID_UTF8, codes(report))

@@ -65,6 +65,34 @@ def _parse_tags(text: str, findings: List[Finding], max_terms: int) -> List[_Tag
     return tags
 
 
+def _decode_mailto_address(value: str) -> Optional[str]:
+    """Decode a restricted ASCII mailto path, rejecting malformed escapes."""
+    if "?" in value or "#" in value:
+        return None
+    output = bytearray()
+    index = 0
+    while index < len(value):
+        char = value[index]
+        code = ord(char)
+        if char == "%":
+            if index + 2 >= len(value) or not re.match(r"^[0-9A-Fa-f]{2}$", value[index + 1:index + 3]):
+                return None
+            output.append(int(value[index + 1:index + 3], 16))
+            index += 3
+            continue
+        if code > 0x7F:
+            return None
+        output.append(code)
+        index += 1
+    try:
+        decoded = bytes(output).decode("ascii", "strict")
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if any(ord(char) < 0x20 or ord(char) == 0x7F or char.isspace() for char in decoded):
+        return None
+    return decoded
+
+
 def _validate_mailto_uri(uri: str, findings: List[Finding], tag: str, index: int) -> None:
     details = {"tag": tag, "index": index}
     if not uri.lower().startswith("mailto:"):
@@ -83,7 +111,11 @@ def _validate_mailto_uri(uri: str, findings: List[Finding], tag: str, index: int
     if not address or any(char.isspace() for char in address):
         findings.append(make_finding(DMARC_URI_INVALID, "error", "DMARC report URI address is empty or contains whitespace", details))
         return
-    report = validate_email_address(address)
+    decoded_address = _decode_mailto_address(address)
+    if decoded_address is None or not decoded_address:
+        findings.append(make_finding(DMARC_URI_INVALID, "error", "DMARC report URI address has malformed percent encoding or hidden control data", details))
+        return
+    report = validate_email_address(decoded_address)
     if not report.valid:
         findings.append(make_finding(DMARC_URI_INVALID, "error", "DMARC report URI address is not a strict mailbox address", details))
 
@@ -159,12 +191,14 @@ def audit_dmarc_record(record: Any, *, policy: Optional[Any] = None) -> AuditRep
     pct_value = 100
     pct_tag = values.get("pct")
     if pct_tag is not None:
-        if not pct_tag.value.isdigit():
+        if not pct_tag.value.isdigit() or len(pct_tag.value) > 3:
             findings.append(make_finding(DMARC_PERCENT_INVALID, "error", "DMARC pct value must be an integer from 0 through 100", {"tag": "pct", "index": pct_tag.index}))
         else:
             pct_value = int(pct_tag.value, 10)
             if pct_value > 100:
                 findings.append(make_finding(DMARC_PERCENT_INVALID, "error", "DMARC pct value must be an integer from 0 through 100", {"tag": "pct", "index": pct_tag.index}))
+            elif pct_value == 0:
+                findings.append(make_finding(DMARC_PARTIAL_PERCENT, "error", "DMARC pct=0 applies the policy to no messages", {"tag": "pct", "index": pct_tag.index, "actual": pct_value}))
             elif pct_value < 100:
                 findings.append(make_finding(DMARC_PARTIAL_PERCENT, "warning", "DMARC pct applies the policy to only some messages", {"tag": "pct", "index": pct_tag.index, "actual": pct_value}))
 
@@ -198,8 +232,12 @@ def audit_dmarc_record(record: Any, *, policy: Optional[Any] = None) -> AuditRep
 
     ri_tag = values.get("ri")
     if ri_tag is not None:
-        if not ri_tag.value.isdigit() or int(ri_tag.value, 10) < 1 or int(ri_tag.value, 10) > 4294967295:
+        if not ri_tag.value.isdigit() or len(ri_tag.value) > 10:
             findings.append(make_finding(DMARC_TAG_VALUE_INVALID, "error", "DMARC ri value must be a positive 32 bit integer", {"tag": "ri", "index": ri_tag.index}))
+        else:
+            ri_value = int(ri_tag.value, 10)
+            if ri_value < 1 or ri_value > 4294967295:
+                findings.append(make_finding(DMARC_TAG_VALUE_INVALID, "error", "DMARC ri value must be a positive 32 bit integer", {"tag": "ri", "index": ri_tag.index}))
 
     stats = {
         "tags": len(tags),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import unicodedata
-from typing import Any, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from ._unicode import coerce_text, scan_unicode_safety, utf8_length
 from .errors import (
@@ -46,7 +46,7 @@ from .types import AuditReport, Finding, finalize_report, make_finding
 _ATOM_TEXT_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+$")
 _ASCII_LABEL_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _DISPLAY_SPECIALS_RE = re.compile(r"[()<>@,;:\\\"\[\]]")
-_ADDRESS_LIKE_RE = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_DISPLAY_LOCAL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-/=?^_`{|}~.")
 _CONFUSABLE_SCRIPTS = frozenset(("Cyrillic", "Greek", "Armenian", "Cherokee"))
 
 
@@ -299,21 +299,55 @@ def _inspect_domain_name(domain: str, findings: List[Finding], opts: Any, detail
 def _decode_display_encoded_words(value: str) -> str:
     output: List[str] = []
     cursor = 0
+    previous_valid_word = False
     while cursor < len(value):
         start = value.find("=?", cursor)
         if start == -1:
             output.append(value[cursor:])
             break
-        output.append(value[cursor:start])
         end = value.find("?=", start + 2)
         if end == -1:
-            output.append(value[start:])
+            output.append(value[cursor:])
             break
         token = value[start:end + 2]
         result = validate_encoded_word_token(token)
+        gap = value[cursor:start]
+        if previous_valid_word and result.ok and gap and all(char in (" ", "\t") for char in gap):
+            gap = ""
+        output.append(gap)
         output.append(result.decoded if result.ok else token)
+        previous_valid_word = result.ok
         cursor = end + 2
     return "".join(output)
+
+
+def _candidate_local_character(char: str) -> bool:
+    if ord(char) < 128:
+        return char in _DISPLAY_LOCAL_CHARS
+    return unicodedata.category(char)[0] in ("L", "M", "N")
+
+
+def _candidate_domain_character(char: str) -> bool:
+    if ord(char) < 128:
+        return char.isalnum() or char in ("-", ".")
+    return unicodedata.category(char)[0] in ("L", "M", "N")
+
+
+def _iter_display_address_candidates(value: str) -> Iterator[str]:
+    """Yield conservative visual address candidates surrounding each at sign."""
+    for at_index, char in enumerate(value):
+        if char != "@":
+            continue
+        start = at_index
+        while start > 0 and _candidate_local_character(value[start - 1]):
+            start -= 1
+        end = at_index + 1
+        while end < len(value) and _candidate_domain_character(value[end]):
+            end += 1
+        local = value[start:at_index]
+        domain = value[at_index + 1:end].rstrip(".")
+        if local and domain and any(character.isalnum() for character in domain):
+            yield local + "@" + domain
 
 
 def _parse_display_name(raw: str, findings: List[Finding], opts: Any, actual_address: str) -> Optional[str]:
@@ -354,8 +388,11 @@ def _parse_display_name(raw: str, findings: List[Finding], opts: Any, actual_add
         findings.append(make_finding(DISPLAY_NAME_INVALID, "error", "display name is empty"))
         return None
     decoded = _decode_display_encoded_words(display)
-    for match in _ADDRESS_LIKE_RE.finditer(decoded):
-        candidate = match.group(0)
+    seen_candidates: Set[str] = set()
+    for candidate in _iter_display_address_candidates(decoded):
+        if candidate in seen_candidates:
+            continue
+        seen_candidates.add(candidate)
         if candidate.lower() != actual_address.lower():
             _policy_finding(
                 findings,
@@ -417,6 +454,9 @@ def _inspect_address_core(address: str, findings: List[Finding], opts: Any) -> O
     if domain_info is None:
         return None
     normalized = local + "@" + domain_info.ascii
+    normalized_bytes = utf8_length(normalized)
+    if normalized_bytes > 254:
+        findings.append(make_finding(ADDRESS_TOO_LONG, "error", "normalized address exceeds 254 octets after Unicode domain encoding", {"limit": 254, "actual": normalized_bytes}))
     return _AddressCore(
         address=address,
         local_part=local,

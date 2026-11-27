@@ -179,6 +179,14 @@ class TestSpfCore(unittest.TestCase):
         report = audit_spf_record('v=spf1 a:%{d/}/24 -all')
         self.assertNotIn(SPF_MECHANISM_INVALID, codes(report))
 
+    def test_oversized_cidr_digits_fail_closed_without_exception(self):
+        policy = DEFAULT_POLICY.replace(max_record_length=10000)
+        prefix = '9' * 5000
+        report = audit_spf_record('v=spf1 ip4:192.0.2.1/' + prefix + ' -all', policy=policy)
+        self.assertHas(report, SPF_IP_INVALID)
+        mechanism = audit_spf_record('v=spf1 a/' + prefix + ' -all', policy=policy)
+        self.assertHas(mechanism, SPF_MECHANISM_INVALID)
+
 
 class TestGeneratedSpfMatrices(unittest.TestCase):
     pass

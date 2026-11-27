@@ -58,14 +58,22 @@ _SECURITY_SENSITIVE_HEADERS = frozenset((
     "sender",
     "reply-to",
     "return-path",
+    "to",
+    "cc",
+    "bcc",
     "subject",
     "message-id",
     "date",
     "mime-version",
     "content-type",
+    "content-transfer-encoding",
 ))
 _ASCII_PRINTABLE_RE = re.compile(r"^[\x20-\x7e]*$")
 _CHARSET_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_HEADER_FIELD_SHAPE_RE = re.compile(
+    r"(?:^|[^0-9A-Za-z-])(?:from|sender|reply-to|return-path|to|cc|bcc|subject|message-id|date|mime-version|content-type|content-transfer-encoding)\s*:",
+    re.IGNORECASE,
+)
 
 
 class EncodedWordResult(NamedTuple):
@@ -152,13 +160,47 @@ def validate_encoded_word_token(token: str) -> EncodedWordResult:
     scan_unicode_safety(decoded, "encoded-word", findings, {})
     if findings:
         return EncodedWordResult(False, ENCODED_WORD_UNSAFE_CONTENT, "decoded encoded-word contains control, bidirectional, or malformed Unicode data")
+    if _HEADER_FIELD_SHAPE_RE.search(decoded):
+        return EncodedWordResult(False, ENCODED_WORD_UNSAFE_CONTENT, "decoded encoded-word contains a security-sensitive header field name")
     return EncodedWordResult(True, decoded=decoded, charset=normalized_charset, encoding=encoding.upper())
+
+
+def decode_encoded_words_for_audit(value: str) -> str:
+    """Decode valid encoded-words and apply RFC 2047 whitespace elision.
+
+    Linear whitespace between two adjacent valid encoded-words disappears when
+    a mail reader composes the display text. Preserving that space during an
+    audit would let an attacker split a header field name across words.
+    """
+    output: List[str] = []
+    cursor = 0
+    previous_valid_word = False
+    while cursor < len(value):
+        start = value.find("=?", cursor)
+        if start == -1:
+            output.append(value[cursor:])
+            break
+        end = value.find("?=", start + 2)
+        if end == -1:
+            output.append(value[cursor:])
+            break
+        token = value[start:end + 2]
+        result = validate_encoded_word_token(token)
+        gap = value[cursor:start]
+        if previous_valid_word and result.ok and gap and all(char in (" ", "\t") for char in gap):
+            gap = ""
+        output.append(gap)
+        output.append(result.decoded if result.ok else token)
+        previous_valid_word = result.ok
+        cursor = end + 2
+    return "".join(output)
 
 
 def scan_encoded_words(value: str, findings: List[Finding], details: Optional[Mapping[str, Any]] = None) -> None:
     """Audit every encoded-word-shaped token in a header or display name."""
     base = dict(details or {})
     search_from = 0
+    unsafe_in_value = False
     while search_from < len(value):
         start = value.find("=?", search_from)
         if start == -1:
@@ -176,6 +218,8 @@ def scan_encoded_words(value: str, findings: List[Finding], details: Optional[Ma
         token = value[start:end + 2]
         result = validate_encoded_word_token(token)
         if not result.ok:
+            if result.code == ENCODED_WORD_UNSAFE_CONTENT:
+                unsafe_in_value = True
             findings.append(make_finding(
                 result.code or ENCODED_WORD_MALFORMED,
                 "error",
@@ -184,9 +228,20 @@ def scan_encoded_words(value: str, findings: List[Finding], details: Optional[Ma
             ))
         search_from = end + 2
 
+    decoded_value = decode_encoded_words_for_audit(value)
+    if decoded_value != value and not unsafe_in_value and _HEADER_FIELD_SHAPE_RE.search(decoded_value):
+        findings.append(make_finding(
+            ENCODED_WORD_UNSAFE_CONTENT,
+            "error",
+            "adjacent decoded encoded-words form a security-sensitive header field name",
+            base,
+        ))
+
 
 def replace_unsafe_encoded_words(value: str) -> str:
     """Remove malformed encoded-words while preserving safe encoded text."""
+    decoded_value = decode_encoded_words_for_audit(value)
+    remove_all = decoded_value != value and bool(_HEADER_FIELD_SHAPE_RE.search(decoded_value))
     output: List[str] = []
     cursor = 0
     while cursor < len(value):
@@ -202,7 +257,7 @@ def replace_unsafe_encoded_words(value: str) -> str:
             continue
         token = value[start:end + 2]
         result = validate_encoded_word_token(token)
-        output.append(token if result.ok else "[encoded-word-removed]")
+        output.append("[encoded-word-removed]" if remove_all or not result.ok else token)
         cursor = end + 2
     return "".join(output)
 
@@ -211,15 +266,15 @@ def validate_header_name(name: Any, *, policy: Optional[Any] = None) -> AuditRep
     """Validate one RFC 5322 header field name without throwing."""
     opts = normalize_policy(policy)
     findings: List[Finding] = []
-    coercion = coerce_text(name, max(opts.max_input_bytes, opts.max_header_name_length * 4))
+    coercion = coerce_text(name, opts.max_input_bytes)
     if coercion.text is None:
         code = INVALID_UTF8 if coercion.invalid_utf8 else INVALID_INPUT
         findings.append(make_finding(code, "error", "header name must be valid UTF-8 text", {"actual": coercion.actual_type}))
         return finalize_report("header-name", findings, opts, normalized=None)
     text = coercion.text
     if coercion.truncated:
-        findings.append(make_finding(HEADER_NAME_TOO_LONG, "error", "header name exceeds the configured input limit", {
-            "limit": opts.max_header_name_length,
+        findings.append(make_finding(HEADER_NAME_TOO_LONG, "error", "header name exceeds the configured input byte limit", {
+            "limit": opts.max_input_bytes,
             "actual": coercion.byte_length,
         }))
     scan_unicode_safety(text, "header", findings, {})
@@ -383,11 +438,18 @@ def normalize_header_entries(headers: Any, findings: List[Finding], opts: MailPo
         entries: List[_HeaderEntry] = []
         index = 0
         try:
-            items = list(headers.items())
+            iterator = iter(headers.items())
         except Exception:
             findings.append(make_finding(INVALID_INPUT, "error", "header mapping could not be read"))
             return entries
-        for name, value in items:
+        while True:
+            try:
+                name, value = next(iterator)
+            except StopIteration:
+                break
+            except Exception:
+                findings.append(make_finding(INVALID_INPUT, "error", "header mapping could not be read", {"index": index}))
+                break
             if isinstance(value, (list, tuple)) and not isinstance(value, (str, bytes, bytearray, memoryview)):
                 for item in value:
                     if not _push_entry(entries, findings, opts, name, item, index, "mapping"):
@@ -424,7 +486,7 @@ def _has_bare_line_break(value: str) -> bool:
 
 def _audit_one_header_value(value: Any, entry: _HeaderEntry, findings: List[Finding], opts: MailPolicy) -> Optional[str]:
     details = {"header": entry.name if isinstance(entry.name, str) else type(entry.name).__name__, "index": entry.index}
-    text = _coerce_component(value, max(opts.max_input_bytes, opts.max_header_value_bytes), findings, details, "value")
+    text = _coerce_component(value, opts.max_input_bytes, findings, details, "value")
     if text is None:
         return None
     if "\r" in text or "\n" in text:
@@ -452,7 +514,7 @@ def audit_headers(headers: Any, *, policy: Optional[Any] = None) -> AuditReport:
 
     for entry in entries:
         details = {"header": entry.name if isinstance(entry.name, str) else type(entry.name).__name__, "index": entry.index}
-        name_text = _coerce_component(entry.name, max(opts.max_input_bytes, opts.max_header_name_length * 4), findings, details, "name")
+        name_text = _coerce_component(entry.name, opts.max_input_bytes, findings, details, "name")
         if name_text is None:
             pass
         else:

@@ -20,8 +20,9 @@ from pymailcage import (
     validate_header_name,
     validate_mime_boundary,
 )
-from pymailcage.errors import INVALID_OPTIONS, INVALID_UTF8, RESOURCE_LIMIT, UNPAIRED_SURROGATE
+from pymailcage.errors import HEADER_NAME_TOO_LONG, INVALID_INPUT, INVALID_OPTIONS, INVALID_UTF8, RESOURCE_LIMIT, UNPAIRED_SURROGATE
 from pymailcage.policy import normalize_policy
+from pymailcage.types import limited_findings, make_finding
 from helpers import add_test, codes, rsa_record
 
 
@@ -176,6 +177,60 @@ class TestResourceAndUnicodeBoundaries(unittest.TestCase):
     def test_unpaired_surrogate_filename_does_not_raise_unicode_error(self):
         value = sanitize_content_disposition_filename('a' + chr(0xD800) + '.txt')
         self.assertTrue(value)
+
+    def test_released_memoryview_is_typed_invalid_input_not_value_error(self):
+        auditors = (
+            audit_headers,
+            validate_email_address,
+            validate_header_name,
+            validate_mime_boundary,
+            audit_spf_record,
+            audit_dmarc_record,
+            audit_dkim_record,
+        )
+        for auditor in auditors:
+            released = memoryview(b'x')
+            released.release()
+            report = auditor(released)
+            self.assertIn(INVALID_INPUT, codes(report), auditor.__name__)
+
+    def test_released_memoryview_throwing_api_is_typed_error(self):
+        released = memoryview(b'x')
+        released.release()
+        with self.assertRaises(MailCageError) as caught:
+            sanitize_header_value(released)
+        self.assertEqual(caught.exception.code, INVALID_INPUT)
+
+    def test_zero_finding_limit_still_fails_closed(self):
+        original = (make_finding(INVALID_INPUT, 'error', 'original error'),)
+        bounded = limited_findings(original, 0)
+        self.assertEqual(len(bounded), 1)
+        self.assertEqual(bounded[0].code, RESOURCE_LIMIT)
+        self.assertEqual(bounded[0].severity, 'error')
+
+    def test_max_input_bytes_is_not_weakened_by_field_limits(self):
+        policy = DEFAULT_POLICY.replace(max_input_bytes=10, max_header_value_bytes=100, max_header_name_length=100, max_mime_boundary_length=60)
+        self.assertFalse(audit_headers([('X-Test', 'a' * 50)], policy=policy).safe)
+        self.assertFalse(validate_header_name('a' * 50, policy=policy).safe)
+        self.assertFalse(validate_mime_boundary('a' * 50, policy=policy).safe)
+
+    def test_max_input_bytes_bounds_filename_before_output_limit(self):
+        policy = DEFAULT_POLICY.replace(max_input_bytes=5, max_filename_bytes=20)
+        self.assertEqual(sanitize_content_disposition_filename('abcdefghij.txt', policy=policy), 'abcde')
+
+    def test_wide_memoryview_counts_bytes_not_elements(self):
+        import array
+        value = memoryview(array.array('H', [0x4141] * 3000))
+        policy = DEFAULT_POLICY.replace(max_input_bytes=4096, max_header_name_length=10000)
+        report = validate_header_name(value, policy=policy)
+        self.assertFalse(report.safe)
+        self.assertIn(HEADER_NAME_TOO_LONG, codes(report))
+
+    def test_strided_memoryview_is_rejected_fail_closed(self):
+        value = memoryview(bytearray(b'a' * 100))[::2]
+        report = validate_header_name(value)
+        self.assertIn(INVALID_INPUT, codes(report))
+        self.assertFalse(report.safe)
 
 
 class TestGeneratedMalformedBytes(unittest.TestCase):

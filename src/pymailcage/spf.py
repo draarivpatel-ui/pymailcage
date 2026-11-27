@@ -154,7 +154,7 @@ def _validate_domain_spec(spec: str, findings: List[Finding], details: Dict[str,
 
 
 def _parse_prefix(value: str) -> Optional[int]:
-    if not value or not value.isdigit():
+    if not value or not value.isdigit() or len(value) > 3:
         return None
     try:
         return int(value, 10)

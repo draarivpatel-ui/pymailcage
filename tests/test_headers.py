@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import unittest
+from collections.abc import Mapping
 
 from pymailcage import (
     ENCODED_WORD_MALFORMED,
@@ -184,6 +185,29 @@ class TestHeaderValidationCore(unittest.TestCase):
         self.assertFalse(report.safe)
         self.assertHas(report, ENCODED_WORD_UNSAFE_CONTENT)
 
+    def test_encoded_word_with_hidden_bcc_is_reported(self):
+        payload = base64.b64encode(b"Bcc: evil@example.com").decode("ascii")
+        token = "=?UTF-8?B?" + payload + "?="
+        report = audit_headers([("Subject", token)])
+        self.assertFalse(report.safe)
+        self.assertHas(report, ENCODED_WORD_UNSAFE_CONTENT)
+        self.assertNotIn(token, sanitize_header_value(token))
+
+    def test_split_encoded_words_forming_bcc_are_reported(self):
+        def word(text):
+            return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
+        value = word("B") + " " + word("cc") + ": evil@example.com"
+        report = audit_headers([("Subject", value)])
+        self.assertFalse(report.safe)
+        self.assertHas(report, ENCODED_WORD_UNSAFE_CONTENT)
+        cleaned = sanitize_header_value(value)
+        self.assertNotIn("=?UTF-8?B?", cleaned)
+
+    def test_recipient_header_duplicates_are_security_sensitive(self):
+        for name in ("To", "Cc", "Bcc", "Content-Transfer-Encoding"):
+            report = audit_headers([(name, "one"), (name.lower(), "two")])
+            self.assertHas(report, DUPLICATE_SECURITY_HEADER)
+
     def test_noncanonical_base64_encoded_word_is_reported(self):
         report = audit_headers([("Subject", "=?UTF-8?B?/x==?=")])
         self.assertFalse(report.safe)
@@ -243,6 +267,28 @@ class TestHeaderValidationCore(unittest.TestCase):
         policy = DEFAULT_POLICY.replace(max_header_count=2)
         report = audit_headers([("X-A", "1"), ("X-B", "2"), ("X-C", "3")], policy=policy)
         self.assertHas(report, HEADER_COUNT_EXCEEDED)
+
+    def test_lazy_mapping_iteration_stops_at_header_limit(self):
+        class LazyHeaders(Mapping):
+            def __init__(self):
+                self.pulled = 0
+
+            def __iter__(self):
+                for index in range(1000):
+                    self.pulled += 1
+                    yield "X-" + str(index)
+
+            def __len__(self):
+                return 1000
+
+            def __getitem__(self, key):
+                return "value"
+
+        headers = LazyHeaders()
+        policy = DEFAULT_POLICY.replace(max_header_count=2)
+        report = audit_headers(headers, policy=policy)
+        self.assertHas(report, HEADER_COUNT_EXCEEDED)
+        self.assertLessEqual(headers.pulled, 3)
 
     def test_max_findings_is_bounded(self):
         policy = DEFAULT_POLICY.replace(max_findings=3)

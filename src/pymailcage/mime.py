@@ -45,7 +45,7 @@ def validate_mime_boundary(boundary: Any, *, policy: Optional[Any] = None) -> Au
     """
     opts = normalize_policy(policy)
     findings: List[Finding] = []
-    coercion = coerce_text(boundary, max(opts.max_input_bytes, opts.max_mime_boundary_length * 4))
+    coercion = coerce_text(boundary, opts.max_input_bytes)
     if coercion.text is None:
         code = INVALID_UTF8 if coercion.invalid_utf8 else INVALID_INPUT
         findings.append(make_finding(code, "error", "MIME boundary must be valid UTF-8 text", {"actual": coercion.actual_type}))
@@ -54,10 +54,17 @@ def validate_mime_boundary(boundary: Any, *, policy: Optional[Any] = None) -> Au
     scan_unicode_safety(text, "mime-boundary", findings, {})
     if len(text) == 0:
         findings.append(make_finding(MIME_BOUNDARY_INVALID, "error", "MIME boundary is empty"))
-    if len(text) > opts.max_mime_boundary_length or coercion.truncated:
+    elif text.endswith("--"):
+        findings.append(make_finding(MIME_BOUNDARY_INVALID, "error", "MIME boundary ends in a closing-delimiter shaped double hyphen"))
+    if len(text) > opts.max_mime_boundary_length:
         findings.append(make_finding(MIME_BOUNDARY_TOO_LONG, "error", "MIME boundary exceeds the configured length limit", {
             "limit": opts.max_mime_boundary_length,
-            "actual": max(len(text), coercion.byte_length),
+            "actual": len(text),
+        }))
+    if coercion.truncated:
+        findings.append(make_finding(MIME_BOUNDARY_TOO_LONG, "error", "MIME boundary input exceeds the configured input byte limit", {
+            "limit": opts.max_input_bytes,
+            "actual": coercion.byte_length,
         }))
     if text and not _BOUNDARY_RE.match(text):
         findings.append(make_finding(MIME_BOUNDARY_CHARACTER, "error", "MIME boundary contains characters outside the hardened printable subset"))
@@ -85,7 +92,7 @@ def sanitize_content_disposition_filename(filename: Any, *, policy: Optional[Any
     opts = normalize_policy(policy)
     if opts.max_filename_bytes < 1:
         raise MailCageError(RESOURCE_LIMIT, "max_filename_bytes must permit a nonempty safe filename", {"limit": opts.max_filename_bytes})
-    coercion = coerce_text(filename, max(opts.max_input_bytes, opts.max_filename_bytes * 4))
+    coercion = coerce_text(filename, opts.max_input_bytes)
     if coercion.text is None:
         code = INVALID_UTF8 if coercion.invalid_utf8 else INVALID_INPUT
         raise MailCageError(code, "filename must be valid UTF-8 text", {"actual": coercion.actual_type})

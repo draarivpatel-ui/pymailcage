@@ -111,6 +111,34 @@ class TestDmarcCore(unittest.TestCase):
         report = audit_dmarc_record('v=DMARC1; p=reject; rua=mailto:a@example.com!50m')
         self.assertTrue(report.valid)
 
+    def test_uri_percent_encoded_controls_rejected(self):
+        for uri in ('mailto:a%0A@example.com', 'mailto:a%0D@example.com', 'mailto:a%00@example.com'):
+            report = audit_dmarc_record('v=DMARC1; p=reject; rua=' + uri)
+            self.assertHas(report, DMARC_URI_INVALID)
+            self.assertFalse(report.valid)
+
+    def test_uri_malformed_percent_and_raw_query_rejected(self):
+        for uri in ('mailto:a%zz@example.com', 'mailto:a?x@example.com', 'mailto:a#x@example.com'):
+            report = audit_dmarc_record('v=DMARC1; p=reject; rua=' + uri)
+            self.assertHas(report, DMARC_URI_INVALID)
+
+    def test_uri_valid_percent_encoded_ascii_accepted(self):
+        report = audit_dmarc_record('v=DMARC1; p=reject; rua=mailto:a%25@example.com')
+        self.assertTrue(report.valid)
+
+    def test_pct_zero_is_an_error(self):
+        report = audit_dmarc_record('v=DMARC1; p=reject; pct=0; rua=mailto:a@example.com')
+        self.assertHas(report, DMARC_PARTIAL_PERCENT)
+        self.assertFalse(report.valid)
+        self.assertFalse(report.safe)
+
+    def test_oversized_integer_tags_fail_closed_without_exception(self):
+        policy = DEFAULT_POLICY.replace(max_record_length=10000)
+        pct_record = 'v=DMARC1; p=reject; pct=' + '9' * 5000 + '; rua=mailto:a@example.com'
+        ri_record = 'v=DMARC1; p=reject; ri=' + '9' * 5000 + '; rua=mailto:a@example.com'
+        self.assertHas(audit_dmarc_record(pct_record, policy=policy), DMARC_PERCENT_INVALID)
+        self.assertHas(audit_dmarc_record(ri_record, policy=policy), DMARC_TAG_VALUE_INVALID)
+
     def test_malformed_utf8(self):
         report = audit_dmarc_record(b'v=DMARC1; p=reject\xff')
         self.assertIn(INVALID_UTF8, codes(report))

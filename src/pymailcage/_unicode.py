@@ -177,9 +177,13 @@ def coerce_text(value: Any, max_bytes: int) -> TextCoercion:
             return TextCoercion(truncate_utf8(normalized, max_bytes), False, True, "str", length)
         return TextCoercion(normalized, False, False, "str", length)
     if isinstance(value, (bytes, bytearray, memoryview)):
-        raw_length = len(value)
-        truncated = raw_length > max_bytes
-        raw = bytes(value[:max_bytes]) if truncated else bytes(value)
+        try:
+            byte_view = value.cast("B") if isinstance(value, memoryview) else value
+            raw_length = len(byte_view)
+            truncated = raw_length > max_bytes
+            raw = bytes(byte_view[:max_bytes]) if truncated else bytes(byte_view)
+        except (TypeError, ValueError):
+            return TextCoercion(None, False, False, type(value).__name__, 0)
         if truncated:
             decoded = _decode_bytes_prefix(raw)
         else:

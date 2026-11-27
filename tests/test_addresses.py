@@ -273,6 +273,33 @@ class TestAddressCore(unittest.TestCase):
         report = validate_email_address(token + ' <attacker@evil.test>')
         self.assertHas(report, DISPLAY_NAME_SPOOFING)
 
+    def test_single_label_display_address_spoof_detected(self):
+        report = validate_email_address('"ceo@company" <attacker@evil>')
+        self.assertHas(report, DISPLAY_NAME_SPOOFING)
+        self.assertFalse(report.safe)
+
+    def test_split_encoded_words_in_display_name_are_concatenated(self):
+        import base64
+        def word(text):
+            return '=?UTF-8?B?' + base64.b64encode(text.encode('utf-8')).decode('ascii') + '?='
+        display = word('admin@bank.') + ' ' + word('com')
+        report = validate_email_address(display + ' <attacker@evil.test>')
+        self.assertHas(report, DISPLAY_NAME_SPOOFING)
+
+    def test_unicode_display_address_spoof_detected(self):
+        report = validate_email_address('"аdmin@bank.com" <attacker@evil.test>')
+        self.assertHas(report, DISPLAY_NAME_SPOOFING)
+
+    def test_normalized_unicode_domain_cannot_expand_beyond_254_octets(self):
+        label = 'aü'
+        domain = '.'.join([label] * 20) + '.example'
+        address = 'a' * 64 + '@' + domain
+        self.assertLessEqual(len(address.encode('utf-8')), 254)
+        report = validate_email_address(address)
+        self.assertHas(report, ADDRESS_TOO_LONG)
+        self.assertIsNone(report.normalized)
+        self.assertGreater(len(report.parsed.normalized.encode('ascii')), 254)
+
     def test_parsed_address_is_immutable(self):
         parsed = parse_email_address('user@example.com')
         with self.assertRaises(AttributeError):

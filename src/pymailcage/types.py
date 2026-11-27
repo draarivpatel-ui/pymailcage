@@ -49,6 +49,13 @@ def limited_findings(findings: Tuple[Finding, ...], max_findings: int) -> Tuple[
     """Bound findings while preserving one explicit truncation finding."""
     if len(findings) <= max_findings:
         return tuple(findings)
+    if max_findings <= 0:
+        return (make_finding(
+            RESOURCE_LIMIT,
+            "error",
+            "finding limit exceeded",
+            {"limit": max_findings, "actual": len(findings)},
+        ),)
     keep_count = max(0, max_findings - 1)
     kept = list(findings[:keep_count])
     if max_findings > 0:
