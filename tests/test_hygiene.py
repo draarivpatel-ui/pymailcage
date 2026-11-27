@@ -58,7 +58,7 @@ class TestRepositoryHygiene(unittest.TestCase):
         self.assertIn('id-token: write', text)
         self.assertIn('environment:', text)
         self.assertIn('name: pypi', text)
-        self.assertIn('pypa/gh-action-pypi-publish@release/v1', text)
+        self.assertRegex(text, r'pypa/gh-action-pypi-publish@[0-9a-f]{40}')
         self.assertNotIn('PYPI_TOKEN', text)
         self.assertNotIn('password:', text)
 
