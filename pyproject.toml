@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pymailcage"
+version = "1.0.0"
+description = "Zero-dependency email security validation, header-injection defense, MIME hardening, and offline SPF, DMARC, and DKIM policy auditing"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "draarivpatel-ui contributors" }]
+keywords = [
+    "email",
+    "security",
+    "header-injection",
+    "smtp-smuggling",
+    "spf",
+    "dmarc",
+    "dkim",
+    "mime",
+    "phishing",
+    "unicode-security",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Email",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.scripts]
+pymailcage = "pymailcage.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/draarivpatel-ui/pymailcage"
+Repository = "https://github.com/draarivpatel-ui/pymailcage"
+Issues = "https://github.com/draarivpatel-ui/pymailcage/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["pymailcage*"]
+exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+pymailcage = ["py.typed"]

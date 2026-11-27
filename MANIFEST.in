@@ -1,0 +1,13 @@
+include README.md
+include LICENSE
+include SECURITY.md
+include CONTRIBUTING.md
+include CODE_OF_CONDUCT.md
+include CHANGELOG.md
+recursive-include src/pymailcage py.typed
+recursive-include tests *.py
+recursive-include examples *.py
+include scripts/check_dist.py
+prune docs
+prune .github
+global-exclude __pycache__ *.py[cod]
